@@ -353,3 +353,24 @@ def test_unowned_feedback_is_not_broadcast(client, receipt):
     assert not feedback
     assert "wildcard_feedback_id" not in inputs
     _check_record(inputs["populated_text"], inputs["wildcard_provenance"])
+
+
+def test_population_feedback_is_client_scoped_for_overlapping_node_ids():
+    feedback = []
+    server = types.SimpleNamespace(instance=types.SimpleNamespace(send_sync=lambda *a: feedback.append(a)))
+    ns = _compile_defs(ROOT / "modules" / "impact" / "impact_server.py",
+                       {"find_input_value", "resolve_wildcard_text_input", "onprompt_populate_wildcards"},
+                       {"impact": IMPACT, "logging": __import__("logging"), "PromptServer": server})
+    for client, template, token in (("client-a", "portrait, __positions__", "a" * 32),
+                                    ("client-b", "landscape, __colors__", "b" * 32)):
+        payload = {"client_id": client, "prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+            "wildcard_text": template, "populated_text": "", "mode": "populate", "seed": 21,
+            "wildcard_feedback_id": token}}}}
+        ns["onprompt_populate_wildcards"](payload)
+        inputs = payload["prompt"]["5"]["inputs"]
+        assert feedback[-1] == ("impact-wildcard-feedback", {
+            "node_id": "5", "feedback_id": token, "mode": "populate",
+            "populated_text": inputs["populated_text"], "wildcard_provenance": inputs["wildcard_provenance"]}, client)
+        assert "wildcard_feedback_id" not in inputs
+    assert len(feedback) == 2
+    assert feedback[0][1]["populated_text"] != feedback[1][1]["populated_text"]
