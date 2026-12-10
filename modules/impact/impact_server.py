@@ -542,6 +542,7 @@ def onprompt_populate_wildcards(json_data):
     prompt = json_data['prompt']
 
     updated_widget_values = {}
+    updated_provenance = {}
     for k, v in prompt.items():
         if 'class_type' in v and (v['class_type'] == 'ImpactWildcardEncode' or v['class_type'] == 'ImpactWildcardProcessor'):
             inputs = v['inputs']
@@ -589,10 +590,14 @@ def onprompt_populate_wildcards(json_data):
 
                 if v['class_type'] == 'ImpactWildcardProcessor':
                     # The record of this expansion travels with the node's inputs (hidden input
-                    # 'wildcard_provenance') so that execution can output it with the text.
+                    # 'wildcard_provenance') so that execution can output it with the text, and
+                    # to the frontend and the saved workflow (node property) so that a later
+                    # fixed / reproduce run of this populated_text outputs it again.
                     populated, provenance = impact.wildcards.process_with_provenance(wildcard_text, input_seed)
                     inputs['populated_text'] = populated
                     inputs['wildcard_provenance'] = provenance
+                    updated_provenance[k] = provenance
+                    PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "wildcard_provenance", "type": "STRING", "value": provenance})
                 else:
                     inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
                 inputs['mode'] = 'reproduce'
@@ -614,6 +619,8 @@ def onprompt_populate_wildcards(json_data):
                         if key in updated_widget_values:
                             widgets_values[1] = updated_widget_values[key]
                             widgets_values[2] = "reproduce"
+                        if key in updated_provenance and isinstance(node.get("properties", {}), dict):
+                            node.setdefault("properties", {})["wildcard_provenance"] = updated_provenance[key]
 
 
 def onprompt_for_remote(json_data):

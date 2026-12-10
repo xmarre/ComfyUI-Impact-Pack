@@ -726,21 +726,27 @@ class WildcardProvenance:
     def seed(self, provenance, text):
         """Continue tracking the expansions of ``provenance`` (a record of an earlier ``process`` call).
 
-        Accepted only when it describes ``text`` exactly; otherwise nothing is seeded and False is
-        returned.
+        Accepted only when it describes ``text`` exactly and is well formed (it may come from a saved
+        workflow); otherwise nothing is seeded and False is returned.
         """
         data = parse_provenance(provenance)
-        if data is None or data["text_sha256"] != _sha256(text) or data["text_length"] != len(text):
+        if data is None or data["text_sha256"] != _sha256(text) or data.get("text_length") != len(text):
             return False
-        for item in data["expansions"]:
-            if text[item["start"]:item["end"]] != item["text"]:
-                return False
-        for item in data["expansions"]:
-            self.records.append({"id": item["id"], "parent": item["parent"], "token": item["token"],
-                                 "key": item["key"], "start": item["start"], "end": item["end"], "lost": None})
-        for item in data.get("untraceable", []):
-            self.records.append({"id": item["id"], "parent": item.get("parent"), "token": item["token"],
-                                 "key": item["key"], "start": 0, "end": 0, "lost": item["reason"]})
+        records = []
+        try:
+            for item in data["expansions"]:
+                start, end = item["start"], item["end"]
+                if not (isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= len(text)) \
+                        or text[start:end] != item["text"]:
+                    return False
+                records.append({"id": int(item["id"]), "parent": item["parent"], "token": str(item["token"]),
+                                "key": str(item["key"]), "start": start, "end": end, "lost": None})
+            for item in data.get("untraceable", []):
+                records.append({"id": int(item["id"]), "parent": item.get("parent"), "token": str(item["token"]),
+                                "key": str(item["key"]), "start": 0, "end": 0, "lost": str(item["reason"])})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+        self.records.extend(records)
         self._next = 1 + max((r["id"] for r in self.records), default=-1)
         return True
 
