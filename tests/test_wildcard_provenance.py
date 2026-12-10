@@ -260,3 +260,74 @@ def test_queue_handler_and_processor_output_the_same_record():
     assert len(_check_record(text, record)["expansions"]) == 2
     assert processor.RETURN_TYPES == ("STRING", "WILDCARD_PROVENANCE")
     assert "wildcard_provenance" in processor.INPUT_TYPES()["hidden"]
+
+
+@pytest.mark.parametrize("corrupt", [
+    lambda d: d["expansions"][0].update(start="9"),
+    lambda d: d["expansions"][0].update(end=10 ** 6),
+    lambda d: d["expansions"][0].update(text="something else"),
+    lambda d: d["expansions"][0].pop("key"),
+    lambda d: d["expansions"][0].update(id="x"),
+    lambda d: d["untraceable"].append({"id": 7, "token": "__a__"}),
+    lambda d: d.update(text_length=None),
+    lambda d: d.update(expansions="not a list"),
+])
+def test_malformed_stored_record_is_dropped_not_raised(corrupt):
+    template = "a woman, __positions__"
+    populated, queued = W.process_with_provenance(template, 3)
+    data = json.loads(queued)
+    corrupt(data)
+    tracker = W.WildcardProvenance()
+    assert tracker.seed(json.dumps(data), populated) is False
+    assert tracker.records == []
+    text, record = W.process_with_provenance(populated, 3, queued=json.dumps(data))
+    assert text == populated and json.loads(record)["expansions"] == []
+
+
+def test_stored_record_is_dropped_when_populated_text_is_edited():
+    populated, queued = W.process_with_provenance("a woman, __positions__", 3)
+    edited = populated.replace("a woman", "a man")
+    text, record = W.process_with_provenance(edited, 3, queued=queued)
+    assert text == edited and json.loads(record)["expansions"] == []
+    # The unedited text replays the stored record exactly.
+    text, record = W.process_with_provenance(populated, 3, queued=queued)
+    assert json.loads(record)["expansions"] == json.loads(queued)["expansions"]
+
+
+def test_queue_handler_stores_the_record_for_replay():
+    feedback = []
+    server = types.SimpleNamespace(instance=types.SimpleNamespace(send_sync=lambda *a: feedback.append(a)))
+    ns = _compile_defs(ROOT / "modules" / "impact" / "impact_server.py",
+                       {"find_input_value", "resolve_wildcard_text_input", "onprompt_populate_wildcards"},
+                       {"impact": IMPACT, "logging": __import__("logging"), "PromptServer": server})
+    processor = _compile_defs(ROOT / "modules" / "impact" / "impact_pack.py", {"ImpactWildcardProcessor"},
+                              {"impact": IMPACT})["ImpactWildcardProcessor"]
+    template = "portrait, __positions__"
+    workflow = {"nodes": [{"id": 5, "type": "ImpactWildcardProcessor", "properties": {},
+                           "widgets_values": [template, "", "populate", 21, "fixed", "Select"]},
+                          {"id": 6, "type": "Other", "widgets_values": ["x"]}]}
+    payload = {"prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+        "wildcard_text": template, "populated_text": "", "mode": "populate", "seed": 21}}},
+        "extra_data": {"extra_pnginfo": {"workflow": workflow}}}
+    ns["onprompt_populate_wildcards"](payload)
+    inputs = payload["prompt"]["5"]["inputs"]
+    record = inputs["wildcard_provenance"]
+    sent = {d["widget_name"]: d["value"] for event, d in feedback if event == "impact-node-feedback"}
+    assert sent["wildcard_provenance"] == record and sent["populated_text"] == inputs["populated_text"]
+    assert sent["mode"] == "populate"
+    saved = workflow["nodes"][0]
+    assert saved["properties"]["wildcard_provenance"] == record
+    assert saved["widgets_values"][1:3] == [inputs["populated_text"], "reproduce"]
+    assert "properties" not in workflow["nodes"][1]
+    # Replay of the saved node: reproduce mode is not populated again and submits the stored record.
+    feedback.clear()
+    replay = {"prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+        "wildcard_text": template, "populated_text": saved["widgets_values"][1], "mode": "reproduce",
+        "seed": 22, "wildcard_provenance": saved["properties"]["wildcard_provenance"]}}}}
+    ns["onprompt_populate_wildcards"](replay)
+    replay_inputs = replay["prompt"]["5"]["inputs"]
+    assert replay_inputs["wildcard_provenance"] == record
+    assert not any(d["widget_name"] == "wildcard_provenance" for _, d in feedback)
+    text, out = processor().doit(**replay_inputs)
+    assert text == inputs["populated_text"]
+    assert json.loads(out)["expansions"] == json.loads(record)["expansions"]
