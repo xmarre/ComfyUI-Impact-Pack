@@ -2,6 +2,12 @@ import { ComfyApp, app } from "../../scripts/app.js";
 import { ComfyDialog, $el } from "../../scripts/ui.js";
 import { api } from "../../scripts/api.js";
 import { customAlert, isBeforeFrontendVersion } from "./common.js";
+import { createWildcardFeedbackTracker } from "./wildcard-feedback.js";
+
+const wildcardFeedback = createWildcardFeedbackTracker();
+api.addEventListener("impact-wildcard-feedback", (event) => {
+	wildcardFeedback.apply(app.graph, event.detail);
+});
 
 const is_legacy_front = () => isBeforeFrontendVersion('1.16.9');
 
@@ -901,6 +907,34 @@ app.registerExtension({
 							return 'populate';
 					 }
 			});
+		}
+
+		if(node.comfyClass == "ImpactWildcardProcessor" && !node.widgets.find((w) => w.name == 'wildcard_provenance')) {
+			// Expansion record of populated_text (hidden input 'wildcard_provenance'). Kept in the node
+			// property of the same name, which the workflow saves; the queue handler sets it whenever it
+			// populates. Submitted only in fixed / reproduce mode, where execution reuses populated_text:
+			// the backend accepts it only if it describes populated_text exactly, so an edited text drops it.
+			node.properties = node.properties || {};
+			const mode_widget = node.widgets.find((w) => w.name == 'mode');
+			const record_widget = node.addWidget("text", "wildcard_provenance", "", () => {}, {});
+			Object.defineProperty(record_widget, "value", {
+				get: () => node.properties.wildcard_provenance || "",
+				set: (value) => { node.properties.wildcard_provenance = typeof value === "string" ? value : ""; },
+			});
+			record_widget.serialize = false;                       // not a positional widget value
+			record_widget.hidden = true;
+			record_widget.computeSize = () => [0, -4];
+			record_widget.serializeValue = () => (mode_widget.value == 'populate') ? "" : record_widget.value;
+		}
+
+		if(node.comfyClass == "ImpactWildcardProcessor" && !node.widgets.find((w) => w.name == 'wildcard_feedback_id')) {
+			// A fresh, non-persistent receipt is sent only in the API prompt. The queue
+			// handler strips it before execution, keeping deterministic cache keys.
+			const feedback_widget = node.addWidget("text", "wildcard_feedback_id", "", () => {}, {});
+			feedback_widget.serialize = false;
+			feedback_widget.hidden = true;
+			feedback_widget.computeSize = () => [0, -4];
+			feedback_widget.serializeValue = () => wildcardFeedback.issue(node);
 		}
 
 		if (node.comfyClass == "MaskPainter") {
