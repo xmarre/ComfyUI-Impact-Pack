@@ -650,6 +650,12 @@ class WildcardProvenance:
                              "lost": None})
         self._next += 1
 
+    def lose(self, token, key, reason):
+        """``token`` was resolved without one locatable expansion (listed under ``untraceable``)."""
+        self.records.append({"id": self._next, "parent": None, "token": token, "key": key, "start": 0, "end": 0,
+                             "lost": reason})
+        self._next += 1
+
     def expand_at(self, string, token, key, replacement):
         """``string.replace(token, replacement, 1)`` is about to run: record that expansion."""
         start = string.find(token)
@@ -861,6 +867,11 @@ def process(text, seed=None, provenance=None):
                         matches = re.findall(wildcard_pattern, pattern)
                         if len(options) == 1 and matches:
                             # $$<single wildcard>
+                            if provenance is not None:
+                                for name in matches:
+                                    provenance.lose(f"__{name}__", wildcard_normalize(name.lower()),
+                                                    "its values are selected by {count$$__name__} option syntax, "
+                                                    "not expanded as one span")
                             return get_wildcard_options(pattern)
                         else:
                             # $$opt1|opt2|...

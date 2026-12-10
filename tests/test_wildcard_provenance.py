@@ -183,6 +183,16 @@ def test_option_resolved_around_an_expansion_is_untraceable_not_wrong():
         assert len(data["expansions"]) == 2
 
 
+def test_option_multi_select_of_a_wildcard_is_untraceable():
+    # {2$$__colors__} selects values of the wildcard inside the option syntax: no single expansion span.
+    for seed in range(20):
+        text, record = W.process_with_provenance("{2$$__colors__} boots, __positions__", seed)
+        data = _check_record(text, record)
+        assert [e["key"] for e in data["expansions"]] == ["positions"]
+        assert [(u["token"], u["key"]) for u in data["untraceable"]] == [("__colors__", "colors")]
+        assert "option syntax" in data["untraceable"][0]["reason"]
+
+
 def test_comment_lines_shift_spans():
     template = "# comment line\n__positions__\n# another\nnext __gestures__"
     for seed in range(20):
