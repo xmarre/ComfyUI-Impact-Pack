@@ -306,28 +306,50 @@ def test_queue_handler_stores_the_record_for_replay():
     workflow = {"nodes": [{"id": 5, "type": "ImpactWildcardProcessor", "properties": {},
                            "widgets_values": [template, "", "populate", 21, "fixed", "Select"]},
                           {"id": 6, "type": "Other", "widgets_values": ["x"]}]}
-    payload = {"prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
-        "wildcard_text": template, "populated_text": "", "mode": "populate", "seed": 21}}},
+    payload = {"client_id": "client-a", "prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+        "wildcard_text": template, "populated_text": "", "mode": "populate", "seed": 21,
+        "wildcard_feedback_id": "a" * 32}}},
         "extra_data": {"extra_pnginfo": {"workflow": workflow}}}
     ns["onprompt_populate_wildcards"](payload)
     inputs = payload["prompt"]["5"]["inputs"]
     record = inputs["wildcard_provenance"]
-    sent = {d["widget_name"]: d["value"] for event, d in feedback if event == "impact-node-feedback"}
-    assert sent["wildcard_provenance"] == record and sent["populated_text"] == inputs["populated_text"]
-    assert sent["mode"] == "populate"
+    assert "wildcard_feedback_id" not in inputs
+    assert feedback == [("impact-wildcard-feedback", {
+        "node_id": "5", "feedback_id": "a" * 32, "mode": "populate",
+        "wildcard_provenance": record, "populated_text": inputs["populated_text"]}, "client-a")]
     saved = workflow["nodes"][0]
     assert saved["properties"]["wildcard_provenance"] == record
     assert saved["widgets_values"][1:3] == [inputs["populated_text"], "reproduce"]
     assert "properties" not in workflow["nodes"][1]
     # Replay of the saved node: reproduce mode is not populated again and submits the stored record.
     feedback.clear()
-    replay = {"prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+    replay = {"client_id": "client-b", "prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
         "wildcard_text": template, "populated_text": saved["widgets_values"][1], "mode": "reproduce",
-        "seed": 22, "wildcard_provenance": saved["properties"]["wildcard_provenance"]}}}}
+        "seed": 22, "wildcard_provenance": saved["properties"]["wildcard_provenance"],
+        "wildcard_feedback_id": "b" * 32}}}}
     ns["onprompt_populate_wildcards"](replay)
     replay_inputs = replay["prompt"]["5"]["inputs"]
     assert replay_inputs["wildcard_provenance"] == record
-    assert not any(d["widget_name"] == "wildcard_provenance" for _, d in feedback)
+    assert "wildcard_feedback_id" not in replay_inputs
+    assert feedback == [("impact-wildcard-feedback", {
+        "node_id": "5", "feedback_id": "b" * 32, "mode": "populate"}, "client-b")]
     text, out = processor().doit(**replay_inputs)
     assert text == inputs["populated_text"]
     assert json.loads(out)["expansions"] == json.loads(record)["expansions"]
+
+
+@pytest.mark.parametrize("client,receipt", [(None, "a" * 32), ("client-a", None), ("client-a", "bad")])
+def test_unowned_feedback_is_not_broadcast(client, receipt):
+    feedback = []
+    server = types.SimpleNamespace(instance=types.SimpleNamespace(send_sync=lambda *a: feedback.append(a)))
+    ns = _compile_defs(ROOT / "modules" / "impact" / "impact_server.py",
+                       {"find_input_value", "resolve_wildcard_text_input", "onprompt_populate_wildcards"},
+                       {"impact": IMPACT, "logging": __import__("logging"), "PromptServer": server})
+    payload = {"client_id": client, "prompt": {"5": {"class_type": "ImpactWildcardProcessor", "inputs": {
+        "wildcard_text": "__positions__", "populated_text": "", "mode": "populate", "seed": 21,
+        "wildcard_feedback_id": receipt}}}}
+    ns["onprompt_populate_wildcards"](payload)
+    inputs = payload["prompt"]["5"]["inputs"]
+    assert not feedback
+    assert "wildcard_feedback_id" not in inputs
+    _check_record(inputs["populated_text"], inputs["wildcard_provenance"])

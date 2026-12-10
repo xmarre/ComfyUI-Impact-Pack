@@ -543,9 +543,17 @@ def onprompt_populate_wildcards(json_data):
 
     updated_widget_values = {}
     updated_provenance = {}
+    client_id = json_data.get("client_id")
+    client_id = client_id if isinstance(client_id, str) and client_id else None
     for k, v in prompt.items():
         if 'class_type' in v and (v['class_type'] == 'ImpactWildcardEncode' or v['class_type'] == 'ImpactWildcardProcessor'):
             inputs = v['inputs']
+            processor = v['class_type'] == 'ImpactWildcardProcessor'
+            # The frontend receipt is transport-only: never include it in execution/cache identity.
+            feedback_id = inputs.pop('wildcard_feedback_id', None) if processor else None
+            if not isinstance(feedback_id, str) or len(feedback_id) != 32:
+                feedback_id = None
+            populated_feedback = None
 
             # legacy adapter
             if isinstance(inputs['mode'], bool):
@@ -588,25 +596,34 @@ def onprompt_populate_wildcards(json_data):
                     logging.info(f"[Impact Pack] Could not resolve wildcard_text for '{v['class_type']}'. It will be ignored.")
                     continue
 
-                if v['class_type'] == 'ImpactWildcardProcessor':
-                    # The record of this expansion travels with the node's inputs (hidden input
-                    # 'wildcard_provenance') so that execution can output it with the text, and
-                    # to the frontend and the saved workflow (node property) so that a later
-                    # fixed / reproduce run of this populated_text outputs it again.
+                if processor:
+                    # Keep the queued text and record together for execution and saved-workflow replay.
                     populated, provenance = impact.wildcards.process_with_provenance(wildcard_text, input_seed)
                     inputs['populated_text'] = populated
                     inputs['wildcard_provenance'] = provenance
                     updated_provenance[k] = provenance
-                    PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "wildcard_provenance", "type": "STRING", "value": provenance})
+                    populated_feedback = {"populated_text": populated, "wildcard_provenance": provenance}
                 else:
                     inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
+                    if client_id:
+                        PromptServer.instance.send_sync("impact-node-feedback", {
+                            "node_id": k, "class_type": v['class_type'], "widget_name": "populated_text",
+                            "type": "STRING", "value": inputs['populated_text']}, client_id)
                 inputs['mode'] = 'reproduce'
-
-                PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "populated_text", "type": "STRING", "value": inputs['populated_text']})
                 updated_widget_values[k] = inputs['populated_text']
 
-            if inputs['mode'] == 'reproduce':
-                PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "mode", "type": "STRING", "value": 'populate'})
+            if inputs['mode'] == 'reproduce' and client_id:
+                if processor:
+                    # A single client-scoped receipt binds feedback to the originating frontend
+                    # node and submission. No receipt (e.g. API-only queue): no live UI mutation.
+                    if feedback_id:
+                        PromptServer.instance.send_sync("impact-wildcard-feedback", {
+                            "node_id": k, "feedback_id": feedback_id, "mode": "populate",
+                            **(populated_feedback or {})}, client_id)
+                else:
+                    PromptServer.instance.send_sync("impact-node-feedback", {
+                        "node_id": k, "class_type": v['class_type'], "widget_name": "mode",
+                        "type": "STRING", "value": 'populate'}, client_id)
 
 
 
