@@ -587,7 +587,14 @@ def onprompt_populate_wildcards(json_data):
                     logging.info(f"[Impact Pack] Could not resolve wildcard_text for '{v['class_type']}'. It will be ignored.")
                     continue
 
-                inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
+                if v['class_type'] == 'ImpactWildcardProcessor':
+                    # The record of this expansion travels with the node's inputs (hidden input
+                    # 'wildcard_provenance') so that execution can output it with the text.
+                    populated, provenance = impact.wildcards.process_with_provenance(wildcard_text, input_seed)
+                    inputs['populated_text'] = populated
+                    inputs['wildcard_provenance'] = provenance
+                else:
+                    inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
                 inputs['mode'] = 'reproduce'
 
                 PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "populated_text", "type": "STRING", "value": inputs['populated_text']})

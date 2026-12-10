@@ -534,8 +534,283 @@ def process_comment_out(text):
     return '\n'.join(lines0)
 
 
-def process(text, seed=None):
+# ---------------------------------------------------------------------------
+# Expansion provenance
+# ---------------------------------------------------------------------------
+# A provenance record names, for every wildcard reference ``__name__`` that
+# ``process`` expanded, the character span of its final expansion in the
+# returned text. Consumers (for example a semantic prompt encoder that targets
+# the tokens a wildcard produced) use it instead of searching for the
+# expansion text, which can also occur elsewhere in the prompt.
+#
+# Format (JSON, ``format`` = PROVENANCE_FORMAT, ``version`` = 1)::
+#
+#     {"format": "wildcard_provenance", "version": 1, "provider": "comfyui-impact-pack",
+#      "text_sha256": <SHA-256 of the UTF-8 output text>, "text_length": <code points>,
+#      "source_sha256": <SHA-256 of the processed input>, "seed": <int or null>,
+#      "expansions": [{"id": 0, "parent": null, "token": "__positions__", "key": "positions",
+#                      "start": 12, "end": 47, "text": "<output[start:end]>"}, ...],
+#      "untraceable": [{"id": 3, "token": "__x__", "key": "x", "reason": "..."}]}
+#
+# Offsets are Python string indices (code points) into the output text.
+# ``token`` is the reference as written; ``key`` the normalized wildcard key
+# that was looked up. ``parent`` is the expansion whose text contained the
+# reference (recursive expansion); a parent's span contains its children's.
+# An expansion whose span a later rewrite cut or rearranged (option syntax
+# enclosing it, for example) is listed under ``untraceable`` instead.
+PROVENANCE_FORMAT = "wildcard_provenance"
+PROVENANCE_VERSION = 1
+PROVENANCE_PROVIDER = "comfyui-impact-pack"
+
+
+def _sha256(text):
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class WildcardProvenance:
+    """Character spans of the wildcard expansions of one ``process`` call.
+
+    ``process`` reports every rewrite of its working string to the tracker
+    (``edit``) and every wildcard expansion (``expand``); the tracker keeps
+    each expansion's span current. Tracking reads only positions that the
+    engine already computes and never draws random numbers, so the expanded
+    text is identical with and without a tracker.
+    """
+
+    def __init__(self):
+        self.records = []      # dicts: id, parent, token, key, start, end, lost
+        self._aliases = []     # [start, end, written token]: fallback rewrites __x__ -> __*/x__
+        self._next = 0
+
+    @property
+    def tracking(self):
+        return any(r["lost"] is None for r in self.records) or bool(self._aliases)
+
+    def _move(self, item, s, e, delta):
+        """Update one [start, end) span for the rewrite of [s, e) (delta = new - old length); False: lost."""
+        a, b = item[0], item[1]
+        if e <= a and not (s == e == a):
+            item[0], item[1] = a + delta, b + delta
+        elif b <= s:
+            pass
+        elif a <= s and e <= b:
+            item[1] = b + delta
+        else:
+            return False
+        return True
+
+    def edit(self, s, e, new_length, reason="rewritten by a later substitution"):
+        """The working string's characters [s, e) were replaced by ``new_length`` characters."""
+        delta = new_length - (e - s)
+        for record in self.records:
+            if record["lost"] is not None:
+                continue
+            span = [record["start"], record["end"]]
+            if self._move(span, s, e, delta):
+                record["start"], record["end"] = span
+            else:
+                record["lost"] = reason
+        kept = []
+        for alias in self._aliases:
+            if self._move(alias, s, e, delta):
+                kept.append(alias)
+        self._aliases = kept
+
+    def edits(self, changes, reason="rewritten by a later substitution"):
+        """Apply edits ``(start, end, new_length)`` given in coordinates of one string (non-overlapping)."""
+        for s, e, n in sorted(changes, key=lambda c: c[0], reverse=True):
+            self.edit(s, e, n, reason)
+
+    def alias(self, start, token, written):
+        """``written`` at ``start`` was rewritten to ``token`` (the __*/name__ fallback)."""
+        self.edit(start, start + len(written), len(token))
+        for alias in self._aliases:
+            if alias[0] == start and alias[1] == start + len(token):
+                return  # already aliased: keep the first written form
+        self._aliases.append([start, start + len(token), written])
+
+    def expand(self, start, token, key, replacement):
+        """The reference ``token`` at ``start`` was replaced by ``replacement`` (looked up as ``key``)."""
+        end = start + len(token)
+        written = token
+        for alias in self._aliases:
+            if alias[0] == start and alias[1] == end:
+                written = alias[2]
+                self._aliases.remove(alias)
+                break
+        parent = None
+        for record in self.records:
+            if record["lost"] is None and record["start"] <= start and end <= record["end"]:
+                if parent is None or record["end"] - record["start"] <= parent["end"] - parent["start"]:
+                    parent = record
+        self.edit(start, end, len(replacement))
+        self.records.append({"id": self._next, "parent": None if parent is None else parent["id"],
+                             "token": written, "key": key, "start": start, "end": start + len(replacement),
+                             "lost": None})
+        self._next += 1
+
+    def expand_at(self, string, token, key, replacement):
+        """``string.replace(token, replacement, 1)`` is about to run: record that expansion."""
+        start = string.find(token)
+        if start >= 0:
+            self.expand(start, token, key, replacement)
+
+    def comment_out(self, text, result):
+        """Track ``process_comment_out(text) == result`` (comment lines removed, the next line joined)."""
+        if not self.tracking or text == result:
+            return
+        # Source index of every output character (-1: the joining space), built the way
+        # process_comment_out builds its result.
+        lines0, flag, offset = [], False, 0   # (text, source indices, source index of the next '\n')
+        for line in text.split('\n'):
+            indices = list(range(offset, offset + len(line)))
+            newline = offset + len(line)
+            offset += len(line) + 1
+            if line.lstrip().startswith('#'):
+                flag = True
+                continue
+            if len(lines0) == 0:
+                lines0.append((line, indices, newline))
+            elif flag:
+                lines0[-1] = (lines0[-1][0] + ' ' + line, lines0[-1][1] + [-1] + indices, newline)
+                flag = False
+            else:
+                lines0.append((line, indices, newline))
+        rebuilt, source = [], []
+        for index, (line, indices, _) in enumerate(lines0):
+            if index:
+                rebuilt.append('\n')
+                source.append(lines0[index - 1][2])
+            rebuilt.append(line)
+            source.extend(indices)
+        if ''.join(rebuilt) != result or len(source) != len(result):
+            self._lose_all("comment removal could not be traced")
+            return
+        position = {src: out for out, src in enumerate(source) if src >= 0}
+
+        def remap(a, b):
+            if a == b:
+                return None
+            outs = [position.get(i) for i in range(a, b)]
+            if any(o is None for o in outs) or outs != list(range(outs[0], outs[0] + len(outs))):
+                return None
+            return outs[0], outs[-1] + 1
+
+        for record in self.records:
+            if record["lost"] is None:
+                moved = remap(record["start"], record["end"])
+                if moved is None:
+                    record["lost"] = "cut by comment removal"
+                else:
+                    record["start"], record["end"] = moved
+        kept = []
+        for alias in self._aliases:
+            moved = remap(alias[0], alias[1])
+            if moved is not None:
+                kept.append([moved[0], moved[1], alias[2]])
+        self._aliases = kept
+
+    def _lose_all(self, reason):
+        for record in self.records:
+            if record["lost"] is None:
+                record["lost"] = reason
+        self._aliases = []
+
+    def seed(self, provenance, text):
+        """Continue tracking the expansions of ``provenance`` (a record of an earlier ``process`` call).
+
+        Accepted only when it describes ``text`` exactly; otherwise nothing is seeded and False is
+        returned.
+        """
+        data = parse_provenance(provenance)
+        if data is None or data["text_sha256"] != _sha256(text) or data["text_length"] != len(text):
+            return False
+        for item in data["expansions"]:
+            if text[item["start"]:item["end"]] != item["text"]:
+                return False
+        for item in data["expansions"]:
+            self.records.append({"id": item["id"], "parent": item["parent"], "token": item["token"],
+                                 "key": item["key"], "start": item["start"], "end": item["end"], "lost": None})
+        for item in data.get("untraceable", []):
+            self.records.append({"id": item["id"], "parent": item.get("parent"), "token": item["token"],
+                                 "key": item["key"], "start": 0, "end": 0, "lost": item["reason"]})
+        self._next = 1 + max((r["id"] for r in self.records), default=-1)
+        return True
+
+    def record(self, text, source, seed):
+        """The provenance record of ``process(source, seed) == text`` as a dict."""
+        expansions, untraceable = [], []
+        for r in self.records:
+            if r["lost"] is None:
+                if not (0 <= r["start"] <= r["end"] <= len(text)):
+                    r["lost"] = "span left the output"
+            if r["lost"] is None:
+                expansions.append({"id": r["id"], "parent": r["parent"], "token": r["token"], "key": r["key"],
+                                   "start": r["start"], "end": r["end"], "text": text[r["start"]:r["end"]]})
+            else:
+                untraceable.append({"id": r["id"], "parent": r["parent"], "token": r["token"], "key": r["key"],
+                                    "reason": r["lost"]})
+        return {"format": PROVENANCE_FORMAT, "version": PROVENANCE_VERSION, "provider": PROVENANCE_PROVIDER,
+                "text_sha256": _sha256(text), "text_length": len(text), "source_sha256": _sha256(source),
+                "seed": None if seed is None else int(seed), "expansions": expansions, "untraceable": untraceable}
+
+
+def parse_provenance(value):
+    """A provenance dict from its JSON form (or dict); None when ``value`` is not a version-1 record."""
+    import json
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if not isinstance(value, dict) or value.get("format") != PROVENANCE_FORMAT \
+            or value.get("version") != PROVENANCE_VERSION:
+        return None
+    if not isinstance(value.get("expansions"), list) or not isinstance(value.get("text_sha256"), str):
+        return None
+    return value
+
+
+def process_with_provenance(text, seed=None, queued=None):
+    """``(process(text, seed), provenance JSON)``.
+
+    ``queued`` is an earlier record (JSON) of the expansion that produced ``text``
+    (the queue-time population of ``populated_text``): when it describes ``text``
+    exactly, its expansions are carried through this call, so the returned record
+    covers both expansions. A record of another text is ignored.
+    """
+    import json
+    tracker = WildcardProvenance()
+    source = text
+    if queued:
+        tracker.seed(queued, text)
+    result = process(text, seed, provenance=tracker)
+    if queued:
+        data = parse_provenance(queued)
+        if data is not None and data["text_sha256"] == _sha256(text):
+            # The record describes the original template, not the populated text this call received.
+            source_sha = data.get("source_sha256")
+            record = tracker.record(result, source, seed)
+            if isinstance(source_sha, str):
+                record["source_sha256"] = source_sha
+            if result == text and data.get("seed") is not None:
+                record["seed"] = data["seed"]
+            return result, json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    record = tracker.record(result, source, seed)
+    return result, json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def process(text, seed=None, provenance=None):
+    """Expand wildcard and option syntax.
+
+    ``provenance`` (a ``WildcardProvenance``) receives the span of every
+    wildcard expansion; it does not change the result or the random draws.
+    """
+    original = text
     text = process_comment_out(text)
+    if provenance is not None:
+        provenance.comment_out(original, text)
 
     if seed is not None:
         random.seed(seed)
@@ -649,10 +924,15 @@ def process(text, seed=None):
                 pass
 
             replacements_found = True
+            if option_edits is not None:
+                option_edits.append((match.start(), match.end(), len(replacement)))
             return replacement
 
+        option_edits = [] if provenance is not None else None
         pattern = r'(?<!\\)\{((?:[^{}]|(?<=\\)[{}])*?)(?<!\\)\}'
         replaced_string = re.sub(pattern, replace_option, string)
+        if option_edits:
+            provenance.edits(option_edits, "enclosed in option syntax resolved after the expansion")
 
         return replaced_string, replacements_found
 
@@ -755,6 +1035,8 @@ def process(text, seed=None):
                 selected_item = random_gen.choice(options, p=normalized_probabilities, replace=False)
                 replacement = re.sub(r'^\s*[0-9.]+::', '', selected_item, count=1)
                 replacements_found = True
+                if provenance is not None:
+                    provenance.expand_at(string, f"__{match}__", keyword, str(replacement))
                 string = string.replace(f"__{match}__", replacement, 1)
             elif '*' in keyword:
                 total_patterns = []
@@ -796,8 +1078,12 @@ def process(text, seed=None):
                 if found:
                     replacement = random_gen.choice(total_patterns)
                     replacements_found = True
+                    if provenance is not None:
+                        provenance.expand_at(string, f"__{match}__", keyword, str(replacement))
                     string = string.replace(f"__{match}__", replacement, 1)
             elif '/' not in keyword:
+                if provenance is not None and f"__{match}__" in string:
+                    provenance.alias(string.find(f"__{match}__"), f"__*/{match}__", f"__{match}__")
                 string_fallback = string.replace(f"__{match}__", f"__*/{match}__", 1)
                 string, replacements_found = replace_wildcard(string_fallback)
 
@@ -815,7 +1101,18 @@ def process(text, seed=None):
             replacement = '__|__'.join([keyword,] * quantifier)
             wilder_keyword = keyword.replace('*', '\\*')
             RE_TEMP = re.compile(fr"(?P<quantifier>\d+)#__(?P<keyword>{wilder_keyword})__", re.IGNORECASE)
-            text = RE_TEMP.sub(f"__{replacement}__", text)
+            if provenance is None:
+                text = RE_TEMP.sub(f"__{replacement}__", text)
+            else:
+                quantifier_edits = []
+
+                def expand_quantifier(m, template=f"__{replacement}__"):
+                    value = m.expand(template)
+                    quantifier_edits.append((m.start(), m.end(), len(value)))
+                    return value
+
+                text = RE_TEMP.sub(expand_quantifier, text)
+                provenance.edits(quantifier_edits)
 
         # pass1: replace options
         pass1, is_replaced1 = replace_options(text)
