@@ -32,19 +32,19 @@ Work from a copy before opening and resaving. The saved layouts of FaceDetailer 
 
 On the target WSL system compare the same frozen input and seeds on the archived stack and the synchronized overlays. Record crop dimensions, selected tile arguments and masks. Compare ordinary and inpaint encode, disabled and explicitly tiled, with rectangular off-centre crops and multiple cycles. Check seams and scale against a known render. With empty then nonempty detections repeat AUTO, CPU and Prefer GPU for SAM and SAM2 image/video switching and interrupt one active run. Observe SAM3 via the model manager. Record live and reserved CUDA peaks, host RSS, device transfer bytes, allocator retries and warm latency separately. Use the same model residency at the start of each comparison. Only investigate release suppression or CPU latent staging if repeated transfers or sustained memory pressure are observed. CPU tests do not establish native GPU quality, WSL stability or speed.
 
-## Candidate trees and recovery
+## Published trees and recovery
 
 All six Impact patches are siblings of upstream Main. The independent trees for #25 then #26 and #26 then #25 both produced ef1b082bb63824d6500df8bc4f94dc5f2f01f3da. All six patches in forward and reverse order produced f0779649eb7a9c4f5787aa83b2bbfbcd9120a209.
 
-| Repository and scope | Candidate commit | Base |
+| Repository and scope | Published commit | Base |
 |---|---|---|
 | Impact #25 | f8595c01710378f3676cb0b44ae81345543449a9 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
 | Impact #26 | 3a8e8e2467445235864944271ba9108c32304b04 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
-| Impact paste | 2d680710fec14145c2feeb68c9ce28aee2400aed | cefd6ec120317b39b02d7ee441dca09b431014a7 |
-| Impact batch | aafe79f350fa30bcba43e16c538be7ec177901c6 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
-| Impact SAM | 5b0168c9de5a25f189b9b47a841e214280923703 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
-| Impact BF16 | b9864d76192f6ff2a71faa9ea84990abffd35899 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
-| DoRA #96 | 07973517cec4b316df25258fa51ba29d81b16d97 | 0b4e7afb0cec4a4ac5b35a2dedd2c398aaa2a1b3 |
+| Impact #27 paste | 2d680710fec14145c2feeb68c9ce28aee2400aed | cefd6ec120317b39b02d7ee441dca09b431014a7 |
+| Impact #30 batch | aafe79f350fa30bcba43e16c538be7ec177901c6 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
+| Impact #28 SAM | 5b0168c9de5a25f189b9b47a841e214280923703 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
+| Impact #29 BF16 | b9864d76192f6ff2a71faa9ea84990abffd35899 | cefd6ec120317b39b02d7ee441dca09b431014a7 |
+| DoRA #96 | cc9a4b4ae33dff8ac73ef46da323214202c7343b | 0b4e7afb0cec4a4ac5b35a2dedd2c398aaa2a1b3 |
 | SLRD #33 | 123b63185d17dff9de1bf61c7aae90c3d261de6e | adb912b3c63dbbd8e7adc87e061e2fa1f361a865 |
 
 Rollback requires restoring the matching Impact set together. The original GitHub branches are checkpoint/upstream-migration-20261222- followed by the identifier in each repository. Disable new overlays when using the old Main. Restore companion test pins together with the old Impact companion when rolling back CI.
@@ -64,3 +64,23 @@ Rollback requires restoring the matching Impact set together. The original GitHu
 - DoRA contract passed five cases on each of historical upstream 429d0159, current upstream, #25, #26 and combined. DoRA bridge passed 13 selected cases. SLRD target tests passed 49 on #33 and 51 on #29–33. Semantic execution used DoRA #95–98, SLRD #29–33 and Impact with the real queue and deterministic test encoder. Local and managed selections agreed, color and gain respected cache boundaries, stale submissions failed closed. Separate queued tests rejected crossed producers and stale templates. Older DoRA proposals #80, #83 and #84 are outside this stack. Applying #80 directly to current DoRA main conflicts before the current overlays.
 - Native detailer VAE, geometry, advanced options and masks passed 167 cases initially, with five accelerator skips. Twelve missing-fixture failures passed with digest-verified upstream tutorials. Combined checks also passed two SAM cases, two BF16 cases and both three-frame, three-cycle tests. A corrected paste fixture covers both target pixels. Final paste and affected cycle selection passed 209 cases, including 195 paste cases. Counts overlap. Model and sampler doubles establish routing and geometry, not model output fidelity.
 - No default release suppression, pre-decode offload or cache flush. A real upstream consideration is exposing parser edit callbacks so provenance providers can consume the actual substitutions without maintaining a parallel grammar. Current hooks observe edits directly. A second parse would not reliably reproduce choices, repeated text or nested expansion identity.
+
+
+## Publication verification
+
+Fork Main and upstream Main both resolved to cefd6ec120317b39b02d7ee441dca09b431014a7. GitHub reported all eight PRs open and mergeable, one commit each. Fetching production pull request refs and merging them independently reproduced both tree IDs above in both directions. The matched Main and PR checkpoints remain separate from the migrated refs.
+
+DoRA #96 isolates its test stubs with per-key restoration. Restoring all of sys.modules unloaded native NumPy modules under the focused CI installation. The replacement passed all five contract cases in each of five configurations with automatic plugin loading disabled and warnings treated as errors. No DoRA production code changed. SLRD #33 retains its tokenizer changes and adapts the companion harness and pins.
+
+| PR | Mirror branch in the same repository |
+|---|---|
+| Impact #25 | mirror/migrate-a-v3 |
+| Impact #26 | mirror/migrate-b-v3 |
+| Impact #27 | mirror/migrate-alpha-v3 |
+| Impact #28 | mirror/migrate-sam-v2 |
+| Impact #29 | mirror/migrate-resize-v2 |
+| Impact #30 | mirror/migrate-batch-v2 |
+| DoRA #96 | mirror/migrate-d-v4 |
+| SLRD #33 | mirror/migrate-s-v3 |
+
+The native Impact base is also pinned by mirror/impact-upstream-20261222. For ComfyUI Patcher use both #25 and #26 for provenance and persistence. The four additional overlays are independent. #27 fixes compositing, #28 avoids unnecessary SAM work, #29 covers the BF16 conversion and #30 changes batch assembly. The test-only DoRA change does not add a runtime dependency. Existing SLRD and DoRA semantic overlay dependencies remain in place.
