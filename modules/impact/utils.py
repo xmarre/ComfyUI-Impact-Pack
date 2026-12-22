@@ -140,7 +140,7 @@ def tensor_get_size(image):
 
 def tensor2pil(image):
     _tensor_check_image(image)
-    return Image.fromarray(np.clip(255. * image.cpu().numpy().squeeze(0), 0, 255).astype(np.uint8))
+    return Image.fromarray(np.clip(255. * to_numpy(image.cpu()).squeeze(0), 0, 255).astype(np.uint8))
 
 
 def pil2tensor(image):
@@ -175,6 +175,9 @@ def to_numpy(image):
     if isinstance(image, Image.Image):
         return np.array(image)
     if isinstance(image, torch.Tensor):
+        # Keep the caller's device policy and NumPy views for supported dtypes.
+        if image.device.type == "cpu" and image.dtype == torch.bfloat16:
+            image = image.float()
         return image.numpy()
     if isinstance(image, np.ndarray):
         return image
@@ -209,7 +212,7 @@ def tensor_crop(image, crop_region):
 
 def tensor2numpy(image):
     _tensor_check_image(image)
-    return image.numpy()
+    return to_numpy(image)
 
 
 def tensor_paste(image1, image2, left_top, mask):

@@ -914,7 +914,7 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
     sam_obj.prepare_device()
 
     try:
-        image = np.clip(255. * image.cpu().numpy().squeeze(), 0, 255).astype(np.uint8)
+        image = np.clip(255. * utils.to_numpy(image.cpu()).squeeze(), 0, 255).astype(np.uint8)
 
         total_masks = []
 
@@ -1137,7 +1137,7 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
     sam_obj.prepare_device()
 
     try:
-        image = np.clip(255. * image.cpu().numpy().squeeze(), 0, 255).astype(np.uint8)
+        image = np.clip(255. * utils.to_numpy(image.cpu()).squeeze(), 0, 255).astype(np.uint8)
 
         total_masks = []
 
