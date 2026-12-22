@@ -217,53 +217,55 @@ def tensor_paste(image1, image2, left_top, mask):
     _tensor_check_image(image2)
     _tensor_check_mask(mask)
 
-    if image2.shape[1:3] != mask.shape[1:3]:
-        mask = resize_mask(mask.squeeze(dim=3), image2.shape[1:3]).unsqueeze(dim=3)
-
+    # Clip both coordinates in the same frame. Never write into a broadcast view.
     x, y = left_top
-    _, h1, w1, c1 = image1.shape
-    _, h2, w2, c2 = image2.shape
-
-    w = min(w1, x + w2) - x
-    h = min(h1, y + h2) - y
-
-    if w <= 0 or h <= 0:
+    n, h, w, dc = image1.shape
+    m, sh, sw, sc = image2.shape
+    if dc == 1 or sc == 1:
+        return  # preserve the existing no-op for grayscale inputs
+    if m not in (1, n) or mask.size(0) not in (1, n):
+        raise ValueError("Paste source and mask batches must match the target or have one item")
+    dx, dy, sx, sy = max(x, 0), max(y, 0), max(-x, 0), max(-y, 0)
+    width, height = min(w - dx, sw - sx), min(h - dy, sh - sy)
+    if width <= 0 or height <= 0 or not n:
         return
+    if mask.shape[1:3] != (sh, sw):
+        mask = torch.nn.functional.interpolate(
+            mask.movedim(-1, 1).float(), size=(sh, sw), mode='bilinear', align_corners=False
+        ).movedim(1, -1)
 
-    mask = mask[:, :h, :w, :]
+    dst = image1[:, dy:dy+height, dx:dx+width]
+    def source_view(t):
+        view = t[:, sy:sy+height, sx:sx+width]
+        if view.untyped_storage().data_ptr() == dst.untyped_storage().data_ptr():
+            view = view.clone()
+        return view.expand(n, -1, -1, -1)
 
-    region1 = image1[:, y:y+h, x:x+w, :]
-    region2 = image2[:, :h, :w, :]
+    src, coverage = source_view(image2), source_view(mask)
+    dtype = torch.float64 if image1.dtype == torch.float64 else torch.float32
+    # Bound temporary storage for large crops. Keep the batch vectorized.
+    rows = max(1, (1024 * 1024) // (width * n))
+    for start in range(0, height, rows):
+        part = slice(start, start + rows)
+        target = dst[:, part]
+        fg = src[:, part].to(device=target.device, dtype=dtype)
+        weight = coverage[:, part].to(device=target.device, dtype=dtype)
+        valid = torch.isfinite(weight) & torch.isfinite(fg).all(dim=-1, keepdim=True)
+        a = weight.clamp(0, 1)
+        if sc == 4:
+            a = a * fg[..., 3:].clamp(0, 1)
 
-    if c1 == 3 and c2 == 3:
-        image1[:, y:y+h, x:x+w, :] = (1 - mask) * region1 + mask * region2
-
-    elif c1 == 4 and c2 == 4:
-        image1[:, y:y+h, x:x+w, :3] = (
-            (1 - mask) * region1[:, :, :, :3] +
-            mask * region2[:, :, :, :3]
-        )
-
-        a1 = region1[:, :, :, 3:4]
-        a2 = region2[:, :, :, 3:4] * mask
-        new_alpha = a1 + a2 * (1 - a1)
-        image1[:, y:y+h, x:x+w, 3:4] = new_alpha
-
-    elif c1 == 4 and c2 == 3:
-        image1[:, y:y+h, x:x+w, :3] = (
-            (1 - mask) * region1[:, :, :, :3] +
-            mask * region2
-        )
-        image1[:, y:y+h, x:x+w, 3:4] = region1[:, :, :, 3:4] * (1 - mask) + mask
-
-    elif c1 == 3 and c2 == 4:
-        effective_mask = mask * region2[:, :, :, 3:4]
-        image1[:, y:y+h, x:x+w, :] = (
-            (1 - effective_mask) * region1 +
-            effective_mask * region2[:, :, :, :3]
-        )
-
-    return
+        # Straight-alpha source-over. The destination colour has no weight
+        # where its alpha is zero. Keep hidden colour for a zero-coverage paste.
+        bg = target.to(dtype)
+        remaining = 1 - a
+        if dc == 4:
+            remaining = remaining * bg[..., 3:].clamp(0, 1)
+        colour = fg[..., :3] * a + bg[..., :3] * remaining
+        if dc == 4:
+            alpha = a + remaining
+            colour = torch.cat((colour / torch.where(alpha > 0, alpha, 1), alpha), dim=-1)
+        target.copy_(torch.where(valid & (a > 0), colour, bg))
 
 
 def center_of_bbox(bbox):
