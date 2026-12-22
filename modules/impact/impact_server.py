@@ -605,6 +605,11 @@ def onprompt_populate_wildcards(json_data):
                     case {"id": id, "widgets_values": widgets_values}:
                         key = str(id)
                         if key in updated_widget_values:
+                            # The frontend restores widgets_values_named in preference to widgets_values.
+                            named = node.get("widgets_values_named")
+                            if isinstance(named, dict):
+                                named["populated_text"] = updated_widget_values[key]
+                                named["mode"] = "reproduce"
                             widgets_values[1] = updated_widget_values[key]
                             widgets_values[2] = "reproduce"
 

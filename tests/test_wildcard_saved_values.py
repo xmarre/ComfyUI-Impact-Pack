@@ -1,0 +1,63 @@
+"""Widget values that the wildcard queue handler saves with the workflow.
+
+    python -m pytest -q --rootdir=tests --confcutdir=tests tests/test_wildcard_saved_values.py
+"""
+import ast
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+SERVER = Path(__file__).resolve().parents[1] / "modules" / "impact" / "impact_server.py"
+
+
+def expand(text, seed, *_):
+    return text.replace("__positions__", f"standing {seed}")
+
+
+@pytest.fixture
+def populate():
+    names = {"find_input_value", "resolve_wildcard_text_input", "onprompt_populate_wildcards"}
+    tree = ast.parse(SERVER.read_text(encoding="utf-8"))
+    tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {
+        "impact": SimpleNamespace(wildcards=SimpleNamespace(
+            process=expand, process_with_provenance=lambda *args: (expand(*args), "{}"))),
+        "logging": logging,
+        "PromptServer": SimpleNamespace(instance=SimpleNamespace(send_sync=lambda *_: None)),
+    }
+    exec(compile(tree, str(SERVER), "exec"), namespace)
+    return namespace["onprompt_populate_wildcards"]
+
+
+def queue(populate, node_type, node):
+    populate({
+        "prompt": {"5": {"class_type": node_type, "inputs": {
+            "wildcard_text": "a __positions__", "populated_text": "previous", "mode": "populate", "seed": 21}}},
+        "extra_data": {"extra_pnginfo": {"workflow": {"nodes": [node]}}},
+    })
+    return node
+
+
+@pytest.mark.parametrize("node_type", ["ImpactWildcardEncode", "ImpactWildcardProcessor"])
+def test_saved_named_and_positional_values_agree(populate, node_type):
+    node = queue(populate, node_type, {
+        "id": 5, "type": node_type, "properties": {},
+        "widgets_values": ["a __positions__", "previous", "populate", 21],
+        "widgets_values_named": {"wildcard_text": "a __positions__", "populated_text": "previous",
+                                 "mode": "populate", "seed": 21},
+    })
+
+    assert node["widgets_values"] == ["a __positions__", "a standing 21", "reproduce", 21]
+    assert list(node["widgets_values_named"].values()) == node["widgets_values"]
+
+
+def test_workflow_without_named_values(populate):
+    node = queue(populate, "ImpactWildcardProcessor", {
+        "id": 5, "type": "ImpactWildcardProcessor", "properties": {},
+        "widgets_values": ["a __positions__", "previous", "populate", 21],
+    })
+
+    assert node["widgets_values"][1:3] == ["a standing 21", "reproduce"]
+    assert "widgets_values_named" not in node
