@@ -25,7 +25,7 @@ def main():
     feedback = []
     PromptServer.instance = SimpleNamespace(
         routes=web.RouteTableDef(), add_on_prompt_handler=lambda handler: None,
-        send_sync=lambda event, data: feedback.append((event, data)),
+        send_sync=lambda event, data, sid=None: feedback.append((event, data, sid)),
     )
     import nodes
     from comfy_execution.caching import CacheKeySetInputSignature
@@ -109,9 +109,7 @@ def main():
         if populated:
             expected_widgets[1:3] = [inputs["populated_text"], "reproduce"]
         assert workflow_node["widgets_values"] == expected_widgets
-        mode_feedback = [data["value"] for _, data in feedback if data["widget_name"] == "mode"]
-        assert mode_feedback == (["populate"] if populated or mode == "reproduce" else [])
-        assert all(data["widget_name"] != "seed" for _, data in feedback)
+        assert feedback == []  # API submission without a client cannot update live widgets.
         return prompt
 
     def output(name, inputs, resolved_text=None, resolved_seed=None, prompt=None):
@@ -124,7 +122,7 @@ def main():
             values.update(model=object(), clip=Clip())
         if prompt is not None:
             values.update(prompt=prompt, unique_id="1")
-        return classes[name]().doit(**values)[-1]
+        return classes[name]().doit(**values)[3 if name == "ImpactWildcardEncode" else 0]
 
     def resolve(source):
         return nodes.NODE_CLASS_MAPPINGS[source["class_type"]].execute(**source["inputs"])[0]
@@ -480,7 +478,12 @@ def main():
                     self.assertIs(impact_server.onprompt(data), data)
                     self.assertEqual(data["prompt"]["1"]["inputs"], skipped_inputs)
                     self.assertEqual(saved[0], skipped)
-                    self.assertEqual(data["prompt"]["2"]["inputs"], dict(
+                    actual = dict(data["prompt"]["2"]["inputs"])
+                    if name == "ImpactWildcardProcessor":
+                        record = actual.pop("wildcard_provenance")
+                        self.assertEqual(saved[1]["properties"]["wildcard_provenance"], record)
+                        self.assertEqual(json.loads(record)["seed"], 2)
+                    self.assertEqual(actual, dict(
                         wildcard_text=["constant", 0], populated_text="red", mode="reproduce", seed=0))
                     expected = dict(values, populated_text="red", mode="reproduce")
                     self.assertEqual(saved[1]["widgets_values"], list(expected.values()))
@@ -488,11 +491,7 @@ def main():
                         self.assertEqual(saved[1]["widgets_values_named"], expected)
                     else:
                         self.assertNotIn("widgets_values_named", saved[1])
-                    self.assertEqual([(event, item["node_id"], item["widget_name"], item["value"])
-                                      for event, item in feedback], [
-                        ("impact-node-feedback", "2", "populated_text", "red"),
-                        ("impact-node-feedback", "2", "mode", "populate"),
-                    ])
+                    self.assertEqual(feedback, [])
                     self.assertEqual(data["prompt"]["receiver"]["inputs"]["image"], "#DATA")
 
         def test_unresolved_syntax_after_population_keeps_seed(self):

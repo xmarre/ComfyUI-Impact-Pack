@@ -2785,7 +2785,8 @@ class ImpactWildcardProcessor:
                         "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Determines the random seed to be used for wildcard processing."}),
                         "Select to add Wildcard": (["Select the Wildcard to add to the text"],),
                     },
-                "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
+                "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID",
+                           "wildcard_provenance": "WILDCARD_PROVENANCE"},
                 }
 
     CATEGORY = "ImpactPack/Prompt"
@@ -2793,8 +2794,12 @@ class ImpactWildcardProcessor:
     DESCRIPTION = ("The 'ImpactWildcardProcessor' processes text prompts written in wildcard syntax and outputs the processed text prompt.\n\n"
                    "TIP: Before the workflow is executed, the processing result of 'wildcard_text' is displayed in 'populated_text', and the populated text is saved along with the workflow. If you want to use a seed converted as input, write the prompt directly in 'populated_text' instead of 'wildcard_text', and set the mode to 'fixed'.")
 
-    RETURN_TYPES = ("STRING", )
-    RETURN_NAMES = ("processed text",)
+    RETURN_TYPES = ("STRING", "WILDCARD_PROVENANCE")
+    RETURN_NAMES = ("processed text", "wildcard_provenance")
+    OUTPUT_TOOLTIPS = ("The processed text.",
+                       "JSON record of the wildcard expansions in the processed text: for every __wildcard__ "
+                       "reference, the character span of its expansion (format 'wildcard_provenance', version 1). "
+                       "Connect it to a node that targets wildcard expansions, together with the processed text.")
     FUNCTION = "doit"
 
     @staticmethod
@@ -2802,9 +2807,10 @@ class ImpactWildcardProcessor:
         return impact.wildcards.process(**kwargs)
 
     def doit(self, *args, **kwargs):
-        populated_text = ImpactWildcardProcessor.process(text=kwargs['populated_text'], seed=kwargs['seed'])
+        populated_text, provenance = wildcards.process_with_provenance(
+            kwargs['populated_text'], kwargs['seed'], queued=kwargs.get('wildcard_provenance'))
         wildcards.remember_static_linked_text(kwargs.get('prompt'), kwargs.get('unique_id'), kwargs['populated_text'], kwargs['seed'])
-        return (populated_text, )
+        return (populated_text, provenance)
 
 
 class ImpactWildcardEncode:
