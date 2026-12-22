@@ -7,6 +7,12 @@ This node pack helps to conveniently enhance images through Detector, Detailer, 
 
 NOTE: The UltralyticsDetectorProvider node is not part of the ComfyUI-Impact-Pack. To use the UltralyticsDetectorProvider node, please install the ComfyUI-Impact-Subpack separately.
 
+### Saved wildcard values
+
+When queue-time population succeeds, Impact saves the expanded text and `reproduce` mode together in the positional widgets and any existing named map. Workflows without a named map remain positional. Invalid saved layouts are skipped without changing the queued expansion.
+
+For older root-level Processor and Encode nodes, loading repairs the positional `reproduce` / named `populate` mismatch only when both layouts agree on the template and seed. Other conflicts retain the frontend's normal restoration rules. Reproduction reuses the saved text once. Wildcard syntax still present in that text can expand at execution.
+
 ## NOTICE 
 * V8.24: This compatibility patch requires ComfyUI version 0.3.63 or higher due to structural changes in DifferentialDiffusion.
 * V8.19: legacy nodes (mmdet and etc.) are removed

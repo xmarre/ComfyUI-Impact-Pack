@@ -605,6 +605,27 @@ def onprompt_populate_wildcards(json_data):
                     case {"id": id, "widgets_values": widgets_values}:
                         key = str(id)
                         if key in updated_widget_values:
+                            # Validate the saved node before committing any part of the expansion.
+                            # Execution inputs may already have been resolved from links.
+                            kind = prompt[key]['class_type']
+                            if (node.get("type", kind) != kind
+                                    or not isinstance(widgets_values, list) or len(widgets_values) < 4
+                                    or not isinstance(widgets_values[0], str)
+                                    or not isinstance(widgets_values[1], str)
+                                    or (not isinstance(widgets_values[2], bool)
+                                        and widgets_values[2] not in ("populate", "fixed", "reproduce"))
+                                    or not isinstance(node.get("properties", {}), dict)):
+                                continue
+                            named = node.get("widgets_values_named")
+                            if "widgets_values_named" in node and (
+                                    not isinstance(named, dict)
+                                    or named.get("wildcard_text", widgets_values[0]) != widgets_values[0]
+                                    or not isinstance(named.get("populated_text", ""), str)
+                                    or type(named.get("mode", widgets_values[2])) is not type(widgets_values[2])
+                                    or named.get("mode", widgets_values[2]) != widgets_values[2]):
+                                continue
+                            if named is not None:
+                                named.update(populated_text=updated_widget_values[key], mode="reproduce")
                             widgets_values[1] = updated_widget_values[key]
                             widgets_values[2] = "reproduce"
 
