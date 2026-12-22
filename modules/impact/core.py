@@ -907,10 +907,20 @@ def sam_wrapper_of(sam):
     return sam.sam_wrapper
 
 
+def _empty_sam_input(segs, image, detection_hint):
+    # The joint point predictor may return a mask even without explicit
+    # points. Keep its contract and leave unsupported layouts to the caller.
+    return (detection_hint != "mask-points" and isinstance(segs[1], (list, tuple))
+            and not segs[1] and image.ndim == 4 and image.shape[0] == 1
+            and image.shape[-1] in (3, 4) and min(image.shape[1:3]) > 1)
+
+
 def make_sam_mask(sam, segs, image, detection_hint, dilation,
                   threshold, bbox_expansion, mask_hint_threshold, mask_hint_use_negative):
 
     sam_obj = sam_wrapper_of(sam)
+    if _empty_sam_input(segs, image, detection_hint):
+        return torch.zeros((1, *image.shape[1:3]), dtype=torch.float32, device="cpu")
     sam_obj.prepare_device()
 
     try:
@@ -1134,6 +1144,8 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
                             threshold, bbox_expansion, mask_hint_threshold, mask_hint_use_negative):
 
     sam_obj = sam_wrapper_of(sam)
+    if _empty_sam_input(segs, image, detection_hint):
+        return torch.zeros(image.shape[1:3], dtype=torch.float32, device="cpu"), None
     sam_obj.prepare_device()
 
     try:

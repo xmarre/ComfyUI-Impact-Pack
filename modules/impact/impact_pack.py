@@ -859,10 +859,11 @@ class FaceDetailer:
             bbox_detector.setAux(None)
 
         if sam_model_opt is not None:
-            sam_mask = core.make_sam_mask(sam_model_opt, segs, image, sam_detection_hint, sam_dilation,
-                                          sam_threshold, sam_bbox_expansion, sam_mask_hint_threshold,
-                                          sam_mask_hint_use_negative, )
-            segs = core.segs_bitwise_and_mask(segs, sam_mask)
+            if len(segs[1]) > 0:
+                sam_mask = core.make_sam_mask(sam_model_opt, segs, image, sam_detection_hint, sam_dilation,
+                                              sam_threshold, sam_bbox_expansion, sam_mask_hint_threshold,
+                                              sam_mask_hint_use_negative, )
+                segs = core.segs_bitwise_and_mask(segs, sam_mask)
 
         elif segm_detector is not None:
             segm_segs = segm_detector.detect(image, bbox_threshold, bbox_dilation, bbox_crop_factor, drop_size)
