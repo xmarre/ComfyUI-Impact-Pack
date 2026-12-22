@@ -64,7 +64,7 @@ app.ui.dialog.show = dialog_show_wrapper;
 function nodeFeedbackHandler(event) {
 	let nodes = app.graph._nodes_by_id;
 	let node = nodes[event.detail.node_id];
-	if(node) {
+	if(node && (!event.detail.class_type || node.comfyClass === event.detail.class_type)) {
 		const w = node.widgets.find((w) => event.detail.widget_name === w.name);
 		if(w) {
 			w.value = event.detail.value;
