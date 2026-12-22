@@ -624,3 +624,42 @@ def test_samloader_loads_a_mobile_sam_checkpoint_that_a_detector_takes(core, det
     combined, batch = detect(core, model, segments(core, 1))
     assert tuple(combined.shape) == (HEIGHT, WIDTH)
     assert tuple(batch.shape) == (1, 1, HEIGHT, WIDTH)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_empty_skips_device_but_joint_predictor_still_runs(core, combined):
+    model = SimpleNamespace(sam_wrapper=Mock())
+    wrapper = model.sam_wrapper
+    wrapper.predict.return_value = [np.ones((HEIGHT, WIDTH), dtype=np.uint8)]
+    empty = segments(core, 0)
+    result = detect(core, model, empty, combined=combined)
+    assert not wrapper.mock_calls
+    mask = result if combined else result[0]
+    assert mask.device.type == "cpu" and mask.dtype == torch.float32
+    assert tuple(mask.shape) == ((1, HEIGHT, WIDTH) if combined else (HEIGHT, WIDTH))
+    assert not mask.any()
+    if not combined:
+        assert result[1] is None
+    joint = detect(core, model, empty, hint="mask-points", combined=combined)
+    assert (joint if combined else joint[0]).all()
+    wrapper.prepare_device.assert_called_once()
+    wrapper.predict.assert_called_once()
+    wrapper.release_device.assert_called_once()
+    with pytest.raises(Exception, match="Invalid SAMLoader"):
+        detect(core, object(), empty, combined=combined)
+    with pytest.raises(TypeError):
+        detect(core, model, ((HEIGHT, WIDTH), None), combined=combined)
+
+
+def test_empty_frames_do_not_stage_sam(core, detectors):
+    detector, wrapper = Mock(), Mock()
+    detector.detect.side_effect = [segments(core, n) for n in (0, 1, 0)]
+    wrapper.predict.return_value = []
+    result, = detectors.SimpleDetectorForAnimateDiff.detect(
+        detector, torch.zeros((3, HEIGHT, WIDTH, 3)), .5, 0, 1., 1, .9, 0, 0, .7,
+        segs_pivot="1st frame mask", sam_model_opt=SimpleNamespace(sam_wrapper=wrapper))
+    assert result == segments(core, 0)
+    assert detector.detect.call_count == 3
+    wrapper.prepare_device.assert_called_once()
+    wrapper.predict.assert_called_once()
+    wrapper.release_device.assert_called_once()
