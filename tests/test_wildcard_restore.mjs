@@ -9,7 +9,7 @@ new Function("app", source.replace(/^import .*$/m, ""))({ registerExtension: (va
 
 const saved = (positional, named, type = "ImpactWildcardProcessor") => ({ nodes: [{
 	id: 5, type,
-	widgets_values: ["__positions__", ...positional, 21],
+	widgets_values: ["__positions__", ...positional, ...(type === "ImpactWildcardEncode" ? ["LoRA", "Wildcard"] : []), 21],
 	widgets_values_named: { wildcard_text: "__positions__", populated_text: named[0], mode: named[1], seed: 21 },
 }] });
 
@@ -54,4 +54,10 @@ test("requires matching layout and leaves shared named values alone", () => {
 		extension.beforeConfigureGraph(graph);
 		assert.equal(graph.nodes[0].widgets_values_named, named);
 	}
+});
+
+test("does not mistake the Encode selectors for the seed", () => {
+	const graph = saved(["standing", "reproduce"], ["old", "populate"], "ImpactWildcardEncode");
+	graph.nodes[0].widgets_values.splice(3, 2);
+	assert.deepEqual(load(graph), ["old", "populate"]);
 });

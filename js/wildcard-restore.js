@@ -14,7 +14,10 @@ function restoreQueuedWildcardValues(graphData) {
 		const values = node.widgets_values;
 		if(!Array.isArray(values) || !named || typeof named !== "object" || Array.isArray(named)) continue;
 		if(!["wildcard_text", "populated_text", "mode", "seed"].every(key => Object.hasOwn(named, key))) continue;
-		const [template, populated_text, mode, seed] = values;
+		const [template, populated_text, mode] = values;
+		// Encode has two selectors before the seed. Processor places its selector after it.
+		const seed = values[node.type === "ImpactWildcardEncode" ? 5 : 3];
+		if(!Number.isInteger(seed)) continue;
 		if(typeof template !== "string" || template !== named.wildcard_text || seed !== named.seed ||
 			typeof populated_text !== "string" || typeof named.populated_text !== "string" ||
 			named.mode !== "populate" || mode !== "reproduce") continue;

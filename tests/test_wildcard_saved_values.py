@@ -65,8 +65,8 @@ def test_workflow_without_named_values(populate):
 
 @pytest.mark.parametrize("override", [
     {"widgets_values": values} for values in (
-        None, [], ["template"], ["template", "old"], {}, {"1": "old"}, "abc",
-        ["template", 3, "populate"], ["template", "old", "unknown"])
+        None, [], ["template"], ["template", "old"], ["template", "old", "populate"], {}, {"1": "old"}, "abc",
+        ["template", 3, "populate", 21], ["template", "old", "unknown", 21])
 ] + [
     {"widgets_values_named": named} for named in (
         None, [], "bad", {"mode": "fixed"}, {"wildcard_text": "different"}, {"populated_text": []})

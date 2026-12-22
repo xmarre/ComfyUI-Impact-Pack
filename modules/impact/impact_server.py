@@ -609,7 +609,7 @@ def onprompt_populate_wildcards(json_data):
                             # Execution inputs may already have been resolved from links.
                             kind = prompt[key]['class_type']
                             if (node.get("type", kind) != kind
-                                    or not isinstance(widgets_values, list) or len(widgets_values) < 3
+                                    or not isinstance(widgets_values, list) or len(widgets_values) < 4
                                     or not isinstance(widgets_values[0], str)
                                     or not isinstance(widgets_values[1], str)
                                     or (not isinstance(widgets_values[2], bool)
@@ -621,6 +621,7 @@ def onprompt_populate_wildcards(json_data):
                                     not isinstance(named, dict)
                                     or named.get("wildcard_text", widgets_values[0]) != widgets_values[0]
                                     or not isinstance(named.get("populated_text", ""), str)
+                                    or type(named.get("mode", widgets_values[2])) is not type(widgets_values[2])
                                     or named.get("mode", widgets_values[2]) != widgets_values[2]):
                                 continue
                             if named is not None:
