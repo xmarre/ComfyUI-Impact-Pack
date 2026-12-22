@@ -6,15 +6,19 @@ const WILDCARD_NODES = ["ImpactWildcardEncode", "ImpactWildcardProcessor"];
 // where it did so only in `widgets_values` still hold the previous text and mode in
 // `widgets_values_named`, which the frontend restores in preference.
 function restoreQueuedWildcardValues(graphData) {
-	for(const node of graphData?.nodes ?? []) {
-		if(!WILDCARD_NODES.includes(node.type)) continue;
-
+	// Only the two queue-written fields may differ in the historical layout.
+	if(!Array.isArray(graphData?.nodes)) return;
+	for(const node of graphData.nodes) {
+		if(!WILDCARD_NODES.includes(node?.type)) continue;
 		const named = node.widgets_values_named;
-		const [, populated_text, mode] = Array.isArray(node.widgets_values) ? node.widgets_values : [];
-		if(named?.mode === "populate" && mode === "reproduce" && typeof populated_text === "string") {
-			named.populated_text = populated_text;
-			named.mode = mode;
-		}
+		const values = node.widgets_values;
+		if(!Array.isArray(values) || !named || typeof named !== "object" || Array.isArray(named)) continue;
+		if(!["wildcard_text", "populated_text", "mode", "seed"].every(key => Object.hasOwn(named, key))) continue;
+		const [template, populated_text, mode, seed] = values;
+		if(typeof template !== "string" || template !== named.wildcard_text || seed !== named.seed ||
+			typeof populated_text !== "string" || typeof named.populated_text !== "string" ||
+			named.mode !== "populate" || mode !== "reproduce") continue;
+		node.widgets_values_named = { ...named, populated_text, mode };
 	}
 }
 

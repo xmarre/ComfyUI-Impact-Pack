@@ -61,3 +61,32 @@ def test_workflow_without_named_values(populate):
 
     assert node["widgets_values"][1:3] == ["a standing 21", "reproduce"]
     assert "widgets_values_named" not in node
+
+
+@pytest.mark.parametrize("override", [
+    {"widgets_values": values} for values in (
+        None, [], ["template"], ["template", "old"], {}, {"1": "old"}, "abc",
+        ["template", 3, "populate"], ["template", "old", "unknown"])
+] + [
+    {"widgets_values_named": named} for named in (
+        None, [], "bad", {"mode": "fixed"}, {"wildcard_text": "different"}, {"populated_text": []})
+] + [{"type": "Other"}, {"properties": None}])
+def test_invalid_saved_node_is_unchanged(populate, override):
+    from copy import deepcopy
+
+    node = {"id": 5, "type": "ImpactWildcardProcessor", "properties": {"other": 1},
+            "widgets_values": ["template", "old", "populate", 21],
+            "widgets_values_named": {"mode": "populate"}, **override}
+    before = deepcopy(node)
+    queue(populate, "ImpactWildcardProcessor", node)
+    assert node == before
+
+
+@pytest.mark.parametrize("named", [{}, {"mode": "populate"}, {"populated_text": "old", "seed": 21}])
+def test_partial_map_updates_only_owned_fields(populate, named):
+    expected = {**named, "populated_text": "a standing 21", "mode": "reproduce"}
+    node = queue(populate, "ImpactWildcardProcessor", {
+        "id": 5, "widgets_values": ["template", "old", "populate", 21], "widgets_values_named": named,
+    })
+    assert node["widgets_values_named"] == expected
+    assert node["widgets_values"][1:3] == ["a standing 21", "reproduce"]

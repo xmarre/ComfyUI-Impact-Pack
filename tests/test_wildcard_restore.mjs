@@ -35,3 +35,23 @@ test("accepts graphs without nodes or named values", () => {
 	for(const graphData of [undefined, {}, { nodes: [{ type: "ImpactWildcardProcessor" }] }])
 		assert.doesNotThrow(() => extension.beforeConfigureGraph(graphData));
 });
+
+test("requires matching layout and leaves shared named values alone", () => {
+	for(const patch of [{ seed: 2 }, { wildcard_text: "different" }, { populated_text: null }]) {
+		const graph = saved(["standing", "reproduce"], ["old", "populate"]);
+		Object.assign(graph.nodes[0].widgets_values_named, patch);
+		const before = structuredClone(graph);
+		extension.beforeConfigureGraph(graph);
+		assert.deepEqual(graph, before);
+	}
+	const graph = saved(["standing", "reproduce"], ["old", "populate"]);
+	const original = Object.freeze(graph.nodes[0].widgets_values_named);
+	assert.deepEqual(load(graph), ["standing", "reproduce"]);
+	assert.deepEqual(load(graph), ["standing", "reproduce"]);
+	assert.equal(original.mode, "populate");
+	for(const named of [Object.create(original), { mode: "populate" }, [], null]) {
+		graph.nodes[0].widgets_values_named = named;
+		extension.beforeConfigureGraph(graph);
+		assert.equal(graph.nodes[0].widgets_values_named, named);
+	}
+});
