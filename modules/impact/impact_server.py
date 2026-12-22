@@ -620,6 +620,14 @@ def _constant_text(value, prompt):
     if not is_link(value) or type(value[1]) is not int or value[1] != 0:
         return None
     source = prompt.get(value[0], {})
+    # A local State Manager Text Box emits its literal on output zero.
+    # A controlled box needs the queue bridge's authoritative snapshot.
+    if source.get('class_type') == 'State Manager Text Box':
+        inputs = source.get('inputs')
+        if not isinstance(inputs, dict) or inputs.get('state_control') is not None:
+            return None
+        text = inputs.get('text')
+        return text if isinstance(text, str) else None
     if source.get('class_type') not in ('PrimitiveString', 'PrimitiveStringMultiline'):
         return None
     text = source.get('inputs', {}).get('value')
@@ -630,9 +638,18 @@ def onprompt_populate_wildcards(json_data):
     prompt = json_data['prompt']
 
     updated_widget_values = {}
+    updated_provenance = {}
+    client_id = json_data.get("client_id")
+    client_id = client_id if isinstance(client_id, str) and client_id else None
     for k, v in prompt.items():
         if 'class_type' in v and (v['class_type'] == 'ImpactWildcardEncode' or v['class_type'] == 'ImpactWildcardProcessor'):
             inputs = v['inputs']
+            processor = v['class_type'] == 'ImpactWildcardProcessor'
+            # The frontend receipt is transport-only: never include it in execution/cache identity.
+            feedback_id = inputs.pop('wildcard_feedback_id', None) if processor else None
+            if not isinstance(feedback_id, str) or len(feedback_id) != 32:
+                feedback_id = None
+            populated_feedback = None
 
             if isinstance(inputs['mode'], bool):
                 if inputs['mode']:
@@ -666,10 +683,20 @@ def onprompt_populate_wildcards(json_data):
                 else:
                     input_seed = int(inputs['seed'])
 
-                inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
+                if processor:
+                    # Keep the queued text and record together for execution and saved-workflow replay.
+                    populated, provenance = impact.wildcards.process_with_provenance(wildcard_text, input_seed)
+                    inputs['populated_text'] = populated
+                    inputs['wildcard_provenance'] = provenance
+                    updated_provenance[k] = provenance
+                    populated_feedback = {"populated_text": populated, "wildcard_provenance": provenance}
+                else:
+                    inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
+                    if client_id:
+                        PromptServer.instance.send_sync("impact-node-feedback", {
+                            "node_id": k, "class_type": v['class_type'], "widget_name": "populated_text",
+                            "type": "STRING", "value": inputs['populated_text']}, client_id)
                 inputs['mode'] = 'reproduce'
-
-                PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "populated_text", "type": "STRING", "value": inputs['populated_text']})
                 updated_widget_values[k] = inputs['populated_text']
 
             populated_text = _constant_text(inputs['populated_text'], prompt)
@@ -681,8 +708,18 @@ def onprompt_populate_wildcards(json_data):
                 if seed is not None:
                     inputs['seed'] = seed
 
-            if inputs['mode'] == 'reproduce':
-                PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "mode", "type": "STRING", "value": 'populate'})
+            if inputs['mode'] == 'reproduce' and client_id:
+                if processor:
+                    # A single client-scoped receipt binds feedback to the originating frontend
+                    # node and submission. No receipt (e.g. API-only queue): no live UI mutation.
+                    if feedback_id:
+                        PromptServer.instance.send_sync("impact-wildcard-feedback", {
+                            "node_id": k, "feedback_id": feedback_id, "mode": "populate",
+                            **(populated_feedback or {})}, client_id)
+                else:
+                    PromptServer.instance.send_sync("impact-node-feedback", {
+                        "node_id": k, "class_type": v['class_type'], "widget_name": "mode",
+                        "type": "STRING", "value": 'populate'}, client_id)
 
 
 
@@ -698,6 +735,8 @@ def onprompt_populate_wildcards(json_data):
                             if "widgets_values_named" in node:
                                 node["widgets_values_named"].update(
                                     populated_text=updated_widget_values[key], mode="reproduce")
+                            if key in updated_provenance and isinstance(node.get("properties", {}), dict):
+                                node.setdefault("properties", {})["wildcard_provenance"] = updated_provenance[key]
 
 
 def onprompt_for_preview_window(json_data):

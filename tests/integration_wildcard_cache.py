@@ -25,7 +25,7 @@ def main():
     feedback = []
     PromptServer.instance = SimpleNamespace(
         routes=web.RouteTableDef(), add_on_prompt_handler=lambda handler: None,
-        send_sync=lambda event, data: feedback.append((event, data)),
+        send_sync=lambda event, data, sid=None: feedback.append((event, data, sid)),
     )
     import nodes
     from comfy_execution.caching import CacheKeySetInputSignature
@@ -98,8 +98,8 @@ def main():
     def prepare(name, seed, text, mode="fixed", source="", upstream=None):
         inputs = dict(wildcard_text=source, populated_text=text, seed=seed, mode=mode)
         prompt = deepcopy(upstream or {}) | {"1": {"class_type": name, "inputs": inputs}}
-        widgets = list(dict(widget_defaults[name], wildcard_text=source, populated_text=text,
-                            mode=mode, seed=seed, control_after_generate="increment").values())
+        widgets = list(dict(widget_defaults[name], wildcard_text=source if isinstance(source, str) else "",
+                            populated_text=text if isinstance(text, str) else "", mode=mode, seed=seed, control_after_generate="increment").values())
         workflow_node = {"id": 1, "widgets_values": deepcopy(widgets)}
         data = {"prompt": prompt, "extra_data": {"extra_pnginfo": {"workflow": {"nodes": [workflow_node]}}}}
         feedback.clear()
@@ -109,9 +109,7 @@ def main():
         if populated:
             expected_widgets[1:3] = [inputs["populated_text"], "reproduce"]
         assert workflow_node["widgets_values"] == expected_widgets
-        mode_feedback = [data["value"] for _, data in feedback if data["widget_name"] == "mode"]
-        assert mode_feedback == (["populate"] if populated or mode == "reproduce" else [])
-        assert all(data["widget_name"] != "seed" for _, data in feedback)
+        assert feedback == []  # API submission without a client cannot update live widgets.
         return prompt
 
     def output(name, inputs, resolved_text=None, resolved_seed=None, prompt=None):
@@ -124,7 +122,7 @@ def main():
             values.update(model=object(), clip=Clip())
         if prompt is not None:
             values.update(prompt=prompt, unique_id="1")
-        return classes[name]().doit(**values)[-1]
+        return classes[name]().doit(**values)[3 if name == "ImpactWildcardEncode" else 0]
 
     def resolve(source):
         return nodes.NODE_CLASS_MAPPINGS[source["class_type"]].execute(**source["inputs"])[0]
@@ -331,7 +329,7 @@ def main():
                             values.update(model=[object()], clip=[Clip()])
                         with patch.object(classes[name], "doit", execute):
                             results = asyncio.run(_async_map_node_over_list("test", "1", classes[name](), values, "doit"))
-                        self.assertEqual([result[-1] for result in results],
+                        self.assertEqual([result[3 if name == "ImpactWildcardEncode" else 0] for result in results],
                                          [color if text.startswith("{") else text for text in texts])
                         self.assertEqual(wildcards.static_linked_text_seeds, {})
 
@@ -397,7 +395,10 @@ def main():
                         resolved = constants[source_type].execute(value)[0] if field == "populated_text" else None
                         self.assertEqual(output(name, inputs, resolved), value)
                         keys.append(asyncio.run(cache_keys(prompt)))
-                    self.assertEqual(keys[0], keys[1])
+                    if name == "ImpactWildcardProcessor" and field == "wildcard_text":
+                        self.assertNotEqual(keys[0], keys[1])  # original seed is part of output 1
+                    else:
+                        self.assertEqual(keys[0], keys[1])
                     self.assertNotEqual(keys[0], keys[2])
 
         def test_constant_text_links_preserve_seeded_output(self):
@@ -427,10 +428,24 @@ def main():
                         resolved = text if field == "populated_text" else None
                         self.assertEqual(output(name, inputs, resolved, seed), "plain" if text == "plain" else expected)
 
+        def test_local_state_box_population(self):
+            source = {"class_type": "State Manager Text Box", "inputs": {"text": "__colors__"}}
+            for name in classes:
+                prompt = prepare(name, 2, "old", "populate", ["box", 0], {"box": source})
+                inputs = prompt["1"]["inputs"]
+                self.assertEqual(inputs["populated_text"], "red")
+                self.assertEqual(inputs["wildcard_text"], ["box", 0])
+                if name == "ImpactWildcardProcessor":
+                    self.assertTrue(json.loads(inputs["wildcard_provenance"])["expansions"])
+
         def test_only_direct_constant_text_links_are_resolved(self):
             cases = [
                 (["source", 0], {"class_type": "PrimitiveString", "inputs": {"value": ["literal", 0]}}),
                 (["source", 0], {"class_type": "StringConcatenate", "inputs": {"string_a": "plain", "string_b": " text", "delimiter": ""}}),
+                (["source", 1], {"class_type": "State Manager Text Box", "inputs": {"text": "plain"}}),
+                (["source", 0], {"class_type": "State Manager Text Box", "inputs": {"text": ["literal", 0]}}),
+                (["source", 0], {"class_type": "State Manager Text Box",
+                                 "inputs": {"text": "stale", "state_control": ["manager", 7]}}),
                 (["source", 0], {"class_type": "ExternalTextReader", "inputs": {"value": "plain"}}),
             ]
             constant = {"class_type": "PrimitiveString", "inputs": {"value": "plain"}}
@@ -480,7 +495,12 @@ def main():
                     self.assertIs(impact_server.onprompt(data), data)
                     self.assertEqual(data["prompt"]["1"]["inputs"], skipped_inputs)
                     self.assertEqual(saved[0], skipped)
-                    self.assertEqual(data["prompt"]["2"]["inputs"], dict(
+                    actual = dict(data["prompt"]["2"]["inputs"])
+                    if name == "ImpactWildcardProcessor":
+                        record = actual.pop("wildcard_provenance")
+                        self.assertEqual(saved[1]["properties"]["wildcard_provenance"], record)
+                        self.assertEqual(json.loads(record)["seed"], 2)
+                    self.assertEqual(actual, dict(
                         wildcard_text=["constant", 0], populated_text="red", mode="reproduce", seed=0))
                     expected = dict(values, populated_text="red", mode="reproduce")
                     self.assertEqual(saved[1]["widgets_values"], list(expected.values()))
@@ -488,11 +508,7 @@ def main():
                         self.assertEqual(saved[1]["widgets_values_named"], expected)
                     else:
                         self.assertNotIn("widgets_values_named", saved[1])
-                    self.assertEqual([(event, item["node_id"], item["widget_name"], item["value"])
-                                      for event, item in feedback], [
-                        ("impact-node-feedback", "2", "populated_text", "red"),
-                        ("impact-node-feedback", "2", "mode", "populate"),
-                    ])
+                    self.assertEqual(feedback, [])
                     self.assertEqual(data["prompt"]["receiver"]["inputs"]["image"], "#DATA")
 
         def test_unresolved_syntax_after_population_keeps_seed(self):
@@ -509,7 +525,11 @@ def main():
                         first = prepare(name, 731, "plain α", mode, "plain α")
                         second = prepare(name, 732, "plain α", mode, "plain α")
                         self.assertEqual(output(name, first["1"]["inputs"]), "plain α")
-                        self.assertEqual(asyncio.run(cache_keys(first)), asyncio.run(cache_keys(second)))
+                        if "wildcard_provenance" in first["1"]["inputs"]:
+                            self.assertNotEqual(asyncio.run(cache_keys(first)), asyncio.run(cache_keys(second)))
+                            self.assertEqual(json.loads(first["1"]["inputs"]["wildcard_provenance"])["seed"], 731)
+                        else:
+                            self.assertEqual(asyncio.run(cache_keys(first)), asyncio.run(cache_keys(second)))
                         changed = prepare(name, 733, "changed", mode, "changed")
                         self.assertNotEqual(asyncio.run(cache_keys(first)), asyncio.run(cache_keys(changed)))
 
@@ -517,10 +537,14 @@ def main():
             for name in classes:
                 with self.subTest(node=name):
                     seen = {}
-                    for seed in range(10):
+                    for seed in list(range(10)) * 2:
                         prompt = prepare(name, seed, "old", "populate", "__colors__")
                         result = output(name, prompt["1"]["inputs"])
                         key = asyncio.run(cache_keys(prompt))
+                        if name == "ImpactWildcardProcessor":
+                            record = prompt["1"]["inputs"]["wildcard_provenance"]
+                            self.assertEqual(json.loads(record)["seed"], seed)
+                            result = (result, record)
                         if result in seen:
                             self.assertEqual(key, seen[result])
                         else:
