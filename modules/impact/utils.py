@@ -140,6 +140,8 @@ def tensor_get_size(image):
 
 def tensor2pil(image):
     _tensor_check_image(image)
+    if image.dtype == torch.bfloat16:
+        image = image.float()  # NumPy cannot expose a BF16 tensor directly.
     return Image.fromarray(np.clip(255. * image.cpu().numpy().squeeze(0), 0, 255).astype(np.uint8))
 
 
