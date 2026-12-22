@@ -283,17 +283,18 @@ def test_face_batch_masks_follow_input_then_cycle_order(runtime, state, empty):
     params = saved_inputs("sampler", 51)
     params.update(guide_size=64, max_size=64, cycle=3, force_inpaint=True, noise_mask_feather=0, feather=0)
     params.update({key: state.arguments[key] for key in ("model", "clip", "vae", "positive", "negative")})
-    params.update(image=torch.cat((state.arguments["image"], state.arguments["image"] * 2)), bbox_detector=Detector(),
+    params.update(image=torch.cat((state.arguments["image"], state.arguments["image"] * 2, state.arguments["image"])), bbox_detector=Detector(),
                   detailer_hook=options(runtime))
     output = runtime.pack.FaceDetailer().doit(**params)
-    assert output[0].shape == (6, 64, 64, 3) and output[3].shape == (6, 64, 64)
-    masks = torch.zeros(6, 64, 64)
+    assert output[0].shape == (9, 64, 64, 3) and output[3].shape == (9, 64, 64)
+    masks = torch.zeros(9, 64, 64)
     if not empty:
         masks[:3, :, :32] = 1
-        masks[3:, :, 32:] = 1
+        masks[3:6, :, 32:] = 1
+        masks[6:, :, :32] = 1
     torch.testing.assert_close(output[3], masks, rtol=0, atol=0)
     torch.testing.assert_close(output[0][:3, :, 32:], torch.full((3, 64, 32, 3), .25))
-    torch.testing.assert_close(output[0][3:, :, :32], torch.full((3, 64, 32, 3), .5))
+    torch.testing.assert_close(output[0][3:6, :, :32], torch.full((3, 64, 32, 3), .5))
     pipe_params = {key: value for key, value in params.items()
                    if key not in ("model", "clip", "vae", "positive", "negative", "wildcard", "bbox_detector", "detailer_hook")}
     piped = runtime.pack.FaceDetailerPipe().doit(detailer_pipe=output[4], **pipe_params)
