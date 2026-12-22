@@ -915,8 +915,7 @@ class FaceDetailer:
              sam_model_opt=None, segm_detector_opt=None, detailer_hook=None, inpaint_model=False, noise_mask_feather=0,
              scheduler_func_opt=None, tiled_encode=False, tiled_decode=False):
 
-        result_img = None
-        result_mask = None
+        frames, masks = [], []
         result_cropped_enhanced = []
         result_cropped_enhanced_alpha = []
         result_cnet_images = []
@@ -934,13 +933,15 @@ class FaceDetailer:
                 cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt,
                 tiled_encode=tiled_encode, tiled_decode=tiled_decode)
 
-            result_img = torch.cat((result_img, enhanced_img), dim=0) if result_img is not None else enhanced_img
-            result_mask = torch.cat((result_mask, mask), dim=0) if result_mask is not None else mask
+            frames.append(enhanced_img)
+            masks.append(mask)
             result_cropped_enhanced.extend(cropped_enhanced)
             result_cropped_enhanced_alpha.extend(cropped_enhanced_alpha)
             result_cnet_images.extend(cnet_pil_list)
 
         pipe = (model, clip, vae, positive, negative, wildcard, bbox_detector, segm_detector_opt, sam_model_opt, detailer_hook, None, None, None, None)
+        result_img = torch.cat(frames) if len(frames) > 1 else next(iter(frames), None)
+        result_mask = torch.cat(masks) if len(masks) > 1 else next(iter(masks), None)
         return result_img, result_cropped_enhanced, result_cropped_enhanced_alpha, result_mask, pipe, result_cnet_images
 
 
@@ -1810,8 +1811,7 @@ class FaceDetailerPipe:
              cycle=1, inpaint_model=False, noise_mask_feather=0, scheduler_func_opt=None,
              tiled_encode=False, tiled_decode=False):
 
-        result_img = None
-        result_mask = None
+        frames, masks = [], []
         result_cropped_enhanced = []
         result_cropped_enhanced_alpha = []
         result_cnet_images = []
@@ -1834,8 +1834,8 @@ class FaceDetailerPipe:
                 cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt,
                 tiled_encode=tiled_encode, tiled_decode=tiled_decode)
 
-            result_img = torch.cat((result_img, enhanced_img), dim=0) if result_img is not None else enhanced_img
-            result_mask = torch.cat((result_mask, mask), dim=0) if result_mask is not None else mask
+            frames.append(enhanced_img)
+            masks.append(mask)
             result_cropped_enhanced.extend(cropped_enhanced)
             result_cropped_enhanced_alpha.extend(cropped_enhanced_alpha)
             result_cnet_images.extend(cnet_pil_list)
@@ -1849,6 +1849,8 @@ class FaceDetailerPipe:
         if len(result_cnet_images) == 0:
             result_cnet_images = [utils.empty_pil_tensor()]
 
+        result_img = torch.cat(frames) if len(frames) > 1 else next(iter(frames), None)
+        result_mask = torch.cat(masks) if len(masks) > 1 else next(iter(masks), None)
         return result_img, result_cropped_enhanced, result_cropped_enhanced_alpha, result_mask, detailer_pipe, result_cnet_images
 
 
