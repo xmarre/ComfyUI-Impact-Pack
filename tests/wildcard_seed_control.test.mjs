@@ -20,6 +20,8 @@ async function setup(type, beforeQueued = true, failure, serializationFailure) {
     };
     const module = new vm.SourceTextModule(source, { context });
     await module.link(async specifier => {
+        if (specifier === './wildcard-feedback.js')
+            return new vm.SourceTextModule(readFileSync(new URL('../js/wildcard-feedback.js', import.meta.url), 'utf8'), { context });
         assert.ok(imports[specifier], `Unexpected import: ${specifier}`);
         const values = imports[specifier];
         return new vm.SyntheticModule(Object.keys(values), function () {
@@ -30,7 +32,7 @@ async function setup(type, beforeQueued = true, failure, serializationFailure) {
     const widgets = catalog.nodes.find(node => node.type === type).widgets.map(widget => ({
         ...widget, inputEl: {}, options: {},
     }));
-    const node = { comfyClass: type, widgets, isSubgraphNode: () => false };
+    const node = { comfyClass: type, widgets, addWidget(type, name, value) { const w = {type, name, value}; widgets.push(w); return w; }, isSubgraphNode: () => false };
     const seed = widgets.find(widget => widget.name === 'seed');
     const mode = widgets.find(widget => widget.name === 'mode');
     const control = widgets.find(widget => widget.name === 'control_after_generate');
@@ -57,6 +59,9 @@ async function setup(type, beforeQueued = true, failure, serializationFailure) {
     }
     const before = widgets.map(({ name, value }) => ({ name, value }));
     extension.nodeCreated(node, app);
+    if (type === 'ImpactWildcardProcessor') {
+        before.push({ name: 'wildcard_provenance', value: '' }, { name: 'wildcard_feedback_id', value: '' });
+    }
     assert.deepEqual(widgets.map(({ name, value }) => ({ name, value })), before);
     return { node, seed, mode, control, calls, result, serializations, draws, extension, app };
 }
